@@ -3,7 +3,10 @@ package cmd
 
 import (
 	"fmt"
+	"path/filepath"
+	"slices"
 
+	"github.com/Zybyte85/mypm/internal/config"
 	"github.com/Zybyte85/mypm/internal/manifest"
 	"github.com/spf13/cobra"
 )
@@ -39,7 +42,23 @@ func init() {
 func add(input string) error {
 	pkg := manifest.ParseInput(input)
 
-	err := manifest.AddPackage(pkg)
+	configPath, err := config.GetConfigPath()
+	if err != nil {
+		return err
+	}
+
+	pkgs, err := manifest.ParseManifest(filepath.Join(configPath, "manifest.pkgs"))
+	if err != nil {
+		return err
+	}
+
+	if i := slices.IndexFunc(pkgs, func(p manifest.Package) bool {
+		return p.Name == pkg.Name
+	}); i != -1 {
+		return fmt.Errorf("package %q is already in the manifest (as %q)", pkg.Name, pkgs[i])
+	}
+
+	err = manifest.AddPackage(pkg)
 	if err != nil {
 		return fmt.Errorf("could not add '%s' to manifest: %v", pkg.Name, err)
 	}

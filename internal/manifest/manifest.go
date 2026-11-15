@@ -16,6 +16,18 @@ type Package struct {
 	IsAUR   bool
 }
 
+// String returns the package in manifest line format, e.g. "aur:foo=1.2.3".
+func (p Package) String() string {
+	pkgLine := p.Name
+	if p.IsAUR {
+		pkgLine = "aur:" + pkgLine
+	}
+	if p.Version != "latest" {
+		pkgLine += "=" + p.Version
+	}
+	return pkgLine
+}
+
 func AddPackage(pkg Package) error {
 	configPath, err := config.GetConfigPath()
 	if err != nil {
@@ -30,18 +42,7 @@ func AddPackage(pkg Package) error {
 	}
 	defer f.Close()
 
-	var pkgStr string
-	if pkg.IsAUR {
-		pkgStr = "aur:" + pkg.Name
-	} else {
-		pkgStr = pkg.Name
-	}
-	if pkg.Version != "latest" {
-		pkgStr += "=" + pkg.Version
-	}
-	pkgStr += "\n"
-
-	if _, err := f.WriteString(pkgStr); err != nil {
+	if _, err := f.WriteString(pkg.String() + "\n"); err != nil {
 		return fmt.Errorf("could not write to manifest: %w", err)
 	}
 
@@ -94,17 +95,7 @@ func SaveManifestVersion(pkgs []Package) error {
 	var sb strings.Builder
 
 	for _, pkg := range pkgs {
-		pkgLine := pkg.Name
-
-		if pkg.IsAUR {
-			pkgLine = "aur:" + pkgLine
-		}
-
-		if pkg.Version != "latest" {
-			pkgLine += "=" + pkg.Version
-		}
-
-		sb.WriteString(pkgLine)
+		sb.WriteString(pkg.String())
 		sb.WriteByte('\n')
 	}
 
