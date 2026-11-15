@@ -4,6 +4,7 @@ Copyright © 2026 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 
 var aurHelper string
 var noConfirm bool
+var force bool
 
 // syncCmd represents the sync command
 var syncCmd = &cobra.Command{
@@ -45,17 +47,23 @@ func init() {
 	// is called directly, e.g.:
 	// syncCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
 	syncCmd.Flags().StringVarP(&aurHelper, "aur-helper", "a", "yay", "AUR helper to use")
+	syncCmd.Flags().BoolVarP(&force, "force", "f", false, "Re-apply the manifest even if nothing changed since the last sync")
+	syncCmd.Flags().BoolVar(&noConfirm, "noconfirm", false, "Do not ask for confirmation before applying changes")
 }
 
 func Sync() {
-	err := syncRepos()
-	if err != nil {
-		fmt.Println(err)
-		return
-	}
-
 	manifestPath := filepath.Join(config.GetConfigPath(), "manifest.pkgs")
 	lastSyncPath := filepath.Join(config.GetConfigPath(), "last_sync.pkgs")
+
+	// Check if the mainfest exists
+	_, err := os.Stat(manifestPath)
+	if errors.Is(err, os.ErrNotExist) {
+		fmt.Println("manifest does not exist: create one manually or run 'pacmanifest add <package>'")
+		return
+	} else if err != nil {
+		fmt.Printf("error checking path: %v\n", err)
+		return
+	}
 
 	addedPkgs, err := manifest.ParseManifest(manifestPath)
 	if err != nil {
@@ -63,13 +71,40 @@ func Sync() {
 		return
 	}
 
-	lastSyncPkgs, err := manifest.ParseManifest(lastSyncPath)
-	if err != nil {
-		fmt.Println(err)
+	// If sync file is missing, it usually means this is a fresh install
+	var lastSyncPkgs []manifest.Package
+	if _, err := os.Stat(lastSyncPath); errors.Is(err, os.ErrNotExist) {
+		lastSyncPkgs = []manifest.Package{}
+	} else if err != nil {
+		fmt.Printf("error checking path: %v\n", err)
+		return
+	} else {
+		lastSyncPkgs, err = manifest.ParseManifest(lastSyncPath)
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
+	}
+
+	// If nothing changed since last sync don't prompt
+	if !force && slices.Equal(addedPkgs, lastSyncPkgs) {
+		fmt.Println("Manifest already is up to date.")
 		return
 	}
 
 	removedPkgs := findRemovedPkgs(addedPkgs, lastSyncPkgs)
+
+	if !confirmPromptDiff(addedPkgs, removedPkgs, noConfirm) {
+		fmt.Println("Aborted.")
+		return
+	}
+
+	// Refresh databases
+	if err := syncRepos(); err != nil {
+		fmt.Println(err)
+		return
+	}
+
 	if len(removedPkgs) > 0 {
 		err := uninstallPackages(removedPkgs)
 		if err != nil {
@@ -78,19 +113,17 @@ func Sync() {
 		}
 	}
 
-	if !confirmPromptDiff(addedPkgs, removedPkgs, noConfirm) {
-		fmt.Println("Aborted.")
-		return
+	if len(addedPkgs) > 0 {
+		err = installFromManifest() // pass parsed packages
+		if err != nil {
+			fmt.Println(err)
+			return
+		}
 	}
 
+	// Only record the new state once everything succeeded
 	if err := manifest.SaveManifestVersion(addedPkgs); err != nil {
 		fmt.Printf("Warning: could not save manifest: %v\n", err)
-	}
-
-	err = installFromManifest() // pass parsed packages
-	if err != nil {
-		fmt.Println(err)
-		return
 	}
 
 }
@@ -155,9 +188,15 @@ func installFromManifest() error {
 			archivePkgs = append(archivePkgs, pkg)
 		}
 	}
-	runInstallCommand(pacmanPkgs, "pacman", []string{"-S", "--noconfirm", "--needed"}, true)
-	runInstallCommand(aurPkgs, aurHelper, []string{"-S", "--noconfirm", "--needed"}, false)
-	archiveInstall(archivePkgs)
+	if err := runInstallCommand(pacmanPkgs, "pacman", []string{"-S", "--noconfirm", "--needed"}, true); err != nil {
+		return err
+	}
+	if err := runInstallCommand(aurPkgs, aurHelper, []string{"-S", "--noconfirm", "--needed"}, false); err != nil {
+		return err
+	}
+	if err := archiveInstall(archivePkgs); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -177,10 +216,10 @@ func seeLatestVersionOfPackage(pkgName string) (string, error) {
 	return string(latestVersion), nil
 }
 
-func runInstallCommand(pkgs []string, command string, args []string, sudo bool) {
+func runInstallCommand(pkgs []string, command string, args []string, sudo bool) error {
 	if len(pkgs) == 0 {
 		// Nothing to install
-		return
+		return nil
 	}
 
 	// Build the argument list for the package manager
@@ -196,17 +235,17 @@ func runInstallCommand(pkgs []string, command string, args []string, sudo bool) 
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
-	// Show what will be installed
-	fmt.Printf("Installing %s with %s\n", strings.Join(pkgs, ", "), command)
+	fmt.Printf("Running: %s\n", strings.Join(cmd.Args, " "))
 	if err := cmd.Run(); err != nil {
-		fmt.Println(err)
+		return fmt.Errorf("could not install %s with %s: %w", strings.Join(pkgs, ", "), command, err)
 	}
+	return nil
 }
 
 func archiveInstall(pkgs []manifest.Package) error {
 	if len(pkgs) == 0 {
 		// Nothing to install
-		return fmt.Errorf("No packages to install")
+		return nil
 	}
 
 	var architectureStr string
@@ -231,13 +270,14 @@ func archiveInstall(pkgs []manifest.Package) error {
 		if err != nil {
 			return fmt.Errorf("Error fetching directory for %s: %v", pkg.Name, err)
 		}
-		defer resp.Body.Close()
 
 		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
 			return fmt.Errorf("Package %s not found on archive (Status: %s)", pkg.Name, resp.Status)
 		}
 
 		bodyBytes, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
 		if err != nil {
 			return fmt.Errorf("Error reading response body for %s: %v", pkg.Name, err)
 		}
@@ -269,10 +309,14 @@ func archiveInstall(pkgs []manifest.Package) error {
 			return fmt.Errorf("Error creating cache directory: %v", err)
 		}
 
-		downloadFile(downloadUrl, filePath)
+		if err := downloadFile(downloadUrl, filePath); err != nil {
+			return err
+		}
 	}
 
-	runInstallCommand(filePaths, "pacman", []string{"-U", "--noconfirm", "--needed"}, true)
+	if err := runInstallCommand(filePaths, "pacman", []string{"-U", "--noconfirm", "--needed"}, true); err != nil {
+		return err
+	}
 
 	for _, filePath := range filePaths {
 		os.Remove(filePath)
@@ -282,16 +326,10 @@ func archiveInstall(pkgs []manifest.Package) error {
 }
 
 func uninstallPackages(pkgs []string) error {
-	runInstallCommand(pkgs, "pacman", []string{"-Rns", "--noconfirm"}, true)
-	return nil
+	return runInstallCommand(pkgs, "pacman", []string{"-Rns", "--noconfirm"}, true)
 }
 
 func findRemovedPkgs(currentPkgs, lastSyncPkgs []manifest.Package) []string {
-	if slices.Equal(currentPkgs, lastSyncPkgs) {
-		fmt.Println("Manifest already is up to date.")
-		return nil
-	}
-
 	var removedPkgs []string
 
 	// Find differences between currentPkgs and lastSyncPkgs
