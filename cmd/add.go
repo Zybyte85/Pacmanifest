@@ -8,7 +8,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var sync bool
+var doSync bool
 
 // addCmd represents the install command
 var addCmd = &cobra.Command{
@@ -33,7 +33,7 @@ func init() {
 	// Cobra supports local flags which will only run when this command
 	// is called directly, e.g.:
 	// installCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
-	addCmd.Flags().BoolVarP(&sync, "sync", "s", false, "Sync the manifest after adding")
+	addCmd.Flags().BoolVarP(&doSync, "sync", "s", false, "Sync the manifest after adding")
 }
 
 func add(input string) error {
@@ -46,8 +46,10 @@ func add(input string) error {
 
 	fmt.Printf("Added '%s' to manifest. Run 'pacmanifest sync' to install.\n", pkg.Name)
 
-	if sync {
-		Sync()
+	if doSync {
+		if err := Sync(); err != nil {
+			return err
+		}
 	}
 
 	return nil

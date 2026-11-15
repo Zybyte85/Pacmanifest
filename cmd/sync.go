@@ -4,6 +4,7 @@ Copyright © 2026 NAME HERE <EMAIL ADDRESS>
 package cmd
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -29,8 +30,8 @@ var force bool
 var syncCmd = &cobra.Command{
 	Use:   "sync",
 	Short: "Reads the manifest and applies changes",
-	Run: func(cmd *cobra.Command, args []string) {
-		Sync()
+	RunE: func(cmd *cobra.Command, args []string) error {
+		return Sync()
 	},
 }
 
@@ -51,24 +52,25 @@ func init() {
 	syncCmd.Flags().BoolVar(&noConfirm, "noconfirm", false, "Do not ask for confirmation before applying changes")
 }
 
-func Sync() {
-	manifestPath := filepath.Join(config.GetConfigPath(), "manifest.pkgs")
-	lastSyncPath := filepath.Join(config.GetConfigPath(), "last_sync.pkgs")
+func Sync() error {
+	configPath, err := config.GetConfigPath()
+	if err != nil {
+		return err
+	}
+	manifestPath := filepath.Join(configPath, "manifest.pkgs")
+	lastSyncPath := filepath.Join(configPath, "last_sync.pkgs")
 
 	// Check if the mainfest exists
-	_, err := os.Stat(manifestPath)
+	_, err = os.Stat(manifestPath)
 	if errors.Is(err, os.ErrNotExist) {
-		fmt.Println("manifest does not exist: create one manually or run 'pacmanifest add <package>'")
-		return
+		return fmt.Errorf("manifest does not exist: create one manually or run 'pacmanifest add <package>'")
 	} else if err != nil {
-		fmt.Printf("error checking path: %v\n", err)
-		return
+		return fmt.Errorf("could not stat manifest: %w", err)
 	}
 
 	addedPkgs, err := manifest.ParseManifest(manifestPath)
 	if err != nil {
-		fmt.Println(err)
-		return
+		return err
 	}
 
 	// If sync file is missing, it usually means this is a fresh install
@@ -76,48 +78,48 @@ func Sync() {
 	if _, err := os.Stat(lastSyncPath); errors.Is(err, os.ErrNotExist) {
 		lastSyncPkgs = []manifest.Package{}
 	} else if err != nil {
-		fmt.Printf("error checking path: %v\n", err)
-		return
+		return fmt.Errorf("could not stat last_sync.pkgs: %w", err)
 	} else {
 		lastSyncPkgs, err = manifest.ParseManifest(lastSyncPath)
 		if err != nil {
-			fmt.Println(err)
-			return
+			return fmt.Errorf("could not parse last_sync.pkgs: %w", err)
 		}
 	}
 
 	// If nothing changed since last sync don't prompt
 	if !force && slices.Equal(addedPkgs, lastSyncPkgs) {
 		fmt.Println("Manifest already is up to date.")
-		return
+		return nil
 	}
 
 	removedPkgs := findRemovedPkgs(addedPkgs, lastSyncPkgs)
 
-	if !confirmPromptDiff(addedPkgs, removedPkgs, noConfirm) {
+	confirmed, err := confirmPromptDiff(addedPkgs, removedPkgs, noConfirm)
+	if err != nil {
+		return err
+	}
+
+	if !confirmed {
 		fmt.Println("Aborted.")
-		return
+		return nil
 	}
 
 	// Refresh databases
 	if err := syncRepos(); err != nil {
-		fmt.Println(err)
-		return
+		return err
 	}
 
 	if len(removedPkgs) > 0 {
 		err := uninstallPackages(removedPkgs)
 		if err != nil {
-			fmt.Println(err)
-			return
+			return fmt.Errorf("could not uninstall packages: %w", err)
 		}
 	}
 
 	if len(addedPkgs) > 0 {
-		err = installFromManifest() // pass parsed packages
+		err = installFromManifest(addedPkgs)
 		if err != nil {
-			fmt.Println(err)
-			return
+			return err
 		}
 	}
 
@@ -125,10 +127,10 @@ func Sync() {
 	if err := manifest.SaveManifestVersion(addedPkgs); err != nil {
 		fmt.Printf("Warning: could not save manifest: %v\n", err)
 	}
-
+	return nil
 }
 
-func confirmPromptDiff(addedPkgs []manifest.Package, removedPkgs []string, noConfirm bool) bool {
+func confirmPromptDiff(addedPkgs []manifest.Package, removedPkgs []string, noConfirm bool) (bool, error) {
 	fmt.Println("The following changes will be applied:")
 	for _, pkg := range addedPkgs {
 		fmt.Printf("  + %s", pkg.Name)
@@ -142,37 +144,38 @@ func confirmPromptDiff(addedPkgs []manifest.Package, removedPkgs []string, noCon
 	}
 
 	if noConfirm {
-		return true
+		return true, nil
 	}
 
-	var confirm string
 	fmt.Print("Do you want to continue? [Y/n]: ")
-	fmt.Scanln(&confirm)
+	line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("could not read confirmation option: %w", err)
+	}
 
-	confirm = strings.TrimSpace(strings.ToLower(confirm))
+	confirm := strings.TrimSpace(strings.ToLower(line))
 
-	// Default to "y" if no input is provided
-	return confirm == "" || confirm == "y" || confirm == "yes"
+	// Empty line defaults to "y"; EOF (no input at all, e.g. closed stdin) aborts.
+	if confirm == "" {
+		return err == nil, nil
+	}
+	return confirm == "y" || confirm == "yes", nil
 }
 
-func installFromManifest() error {
+func installFromManifest(pkgs []manifest.Package) error {
 	var pacmanPkgs []string
 	var aurPkgs []string
 	var archivePkgs []manifest.Package
 
-	manifestPath := filepath.Join(config.GetConfigPath(), "manifest.pkgs")
-	pkgs, err := manifest.ParseManifest(manifestPath)
-	if err != nil {
-		return fmt.Errorf("could not parse manifest: %v", err)
-	}
 	for _, pkg := range pkgs {
 		var latestVersion string
 
 		if pkg.Version != "latest" {
+			var err error
 			latestVersion, err = seeLatestVersionOfPackage(pkg.Name)
 
 			if err != nil {
-				return fmt.Errorf("could not see latest version of package %s: %v", pkg.Name, err)
+				return fmt.Errorf("could not see latest version of package %s: %w", pkg.Name, err)
 			}
 		}
 
@@ -205,7 +208,7 @@ func seeLatestVersionOfPackage(pkgName string) (string, error) {
 	cmd := exec.Command("pacman", "-Si", pkgName)
 	output, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("Failed to get latest package version: %v", err)
+		return "", fmt.Errorf("failed to get latest package version: %w", err)
 	}
 
 	lines := strings.Split(string(output), "\n")
@@ -258,8 +261,14 @@ func archiveInstall(pkgs []manifest.Package) error {
 		architectureStr = "x86_64" // Fallback to x86_64
 	}
 
+	configPath, err := config.GetConfigPath()
+	if err != nil {
+		return err
+	}
+
 	var filePaths []string
-	cachePath := filepath.Join(config.GetConfigPath(), "cache")
+	var failedPkgs []string
+	cachePath := filepath.Join(configPath, "cache")
 
 	for _, pkg := range pkgs {
 		// Fetch archive list to find package release number
@@ -268,18 +277,18 @@ func archiveInstall(pkgs []manifest.Package) error {
 
 		resp, err := http.Get(baseUrl)
 		if err != nil {
-			return fmt.Errorf("Error fetching directory for %s: %v", pkg.Name, err)
+			return fmt.Errorf("error fetching directory for %s: %w", pkg.Name, err)
 		}
 
 		if resp.StatusCode != http.StatusOK {
 			resp.Body.Close()
-			return fmt.Errorf("Package %s not found on archive (Status: %s)", pkg.Name, resp.Status)
+			return fmt.Errorf("package %s not found on archive (Status: %s)", pkg.Name, resp.Status)
 		}
 
 		bodyBytes, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			return fmt.Errorf("Error reading response body for %s: %v", pkg.Name, err)
+			return fmt.Errorf("error reading response body for %s: %w", pkg.Name, err)
 		}
 		htmlContent := string(bodyBytes)
 
@@ -293,6 +302,7 @@ func archiveInstall(pkgs []manifest.Package) error {
 
 		if len(matches) < 2 {
 			fmt.Printf("Could not find a matching archive file for %s version %s\n", pkg.Name, pkg.Version)
+			failedPkgs = append(failedPkgs, pkg.Name)
 			continue
 		}
 
@@ -306,7 +316,7 @@ func archiveInstall(pkgs []manifest.Package) error {
 
 		err = os.MkdirAll(cachePath, 0o755)
 		if err != nil {
-			return fmt.Errorf("Error creating cache directory: %v", err)
+			return fmt.Errorf("error creating cache directory: %w", err)
 		}
 
 		if err := downloadFile(downloadUrl, filePath); err != nil {
@@ -319,7 +329,16 @@ func archiveInstall(pkgs []manifest.Package) error {
 	}
 
 	for _, filePath := range filePaths {
-		os.Remove(filePath)
+		err := os.Remove(filePath)
+		if err != nil {
+			return fmt.Errorf("could not cleanup archive: %w", err)
+		}
+	}
+
+	// Report packages that couldn't be found so the sync is marked as
+	// failed and retried, instead of silently recording them as done.
+	if len(failedPkgs) > 0 {
+		return fmt.Errorf("could not find archive files for: %s", strings.Join(failedPkgs, ", "))
 	}
 
 	return nil
@@ -349,23 +368,23 @@ func findRemovedPkgs(currentPkgs, lastSyncPkgs []manifest.Package) []string {
 func downloadFile(url, dest string) error {
 	out, err := os.Create(dest)
 	if err != nil {
-		return fmt.Errorf("Error creating file: %v", err)
+		return fmt.Errorf("error creating file: %w", err)
 	}
 	defer out.Close()
 
 	resp, err := http.Get(url)
 	if err != nil {
-		return fmt.Errorf("Error downloading file: %v", err)
+		return fmt.Errorf("error downloading file: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("Failed to download file (Status: %d)", resp.StatusCode)
+		return fmt.Errorf("failed to download file (Status: %d)", resp.StatusCode)
 	}
 
 	_, err = io.Copy(out, resp.Body)
 	if err != nil {
-		return fmt.Errorf("Error saving file: %v", err)
+		return fmt.Errorf("error saving file: %w", err)
 	}
 
 	return nil
@@ -378,7 +397,7 @@ func syncRepos() error {
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("could not sync repositories: %v", err)
+		return fmt.Errorf("could not sync repositories: %w", err)
 	}
 
 	return nil

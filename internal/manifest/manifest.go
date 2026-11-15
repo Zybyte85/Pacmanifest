@@ -17,10 +17,14 @@ type Package struct {
 }
 
 func AddPackage(pkg Package) error {
-	if err := os.MkdirAll(config.GetConfigPath(), 0o755); err != nil {
+	configPath, err := config.GetConfigPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(configPath, 0o755); err != nil {
 		return fmt.Errorf("could not create config directory: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(config.GetConfigPath(), "manifest.pkgs"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(configPath, "manifest.pkgs"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("could not open manifest: %w", err)
 	}
@@ -104,9 +108,14 @@ func SaveManifestVersion(pkgs []Package) error {
 		sb.WriteByte('\n')
 	}
 
-	err := os.WriteFile(filepath.Join(config.GetConfigPath(), "last_sync.pkgs"), []byte(sb.String()), 0644)
+	configPath, err := config.GetConfigPath()
 	if err != nil {
-		return fmt.Errorf("could not write ")
+		return err
+	}
+
+	err = os.WriteFile(filepath.Join(configPath, "last_sync.pkgs"), []byte(sb.String()), 0644)
+	if err != nil {
+		return fmt.Errorf("could not write sync file: %w", err)
 	}
 
 	return nil
