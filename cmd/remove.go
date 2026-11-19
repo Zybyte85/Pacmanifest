@@ -39,7 +39,7 @@ func init() {
 	// Cobra supports local flags which will only run when this command
 	// is called directly, e.g.:
 	// removeCmd.Flags().BoolP("toggle", "t", false, "Help message for toggle")
-	addCmd.Flags().BoolVarP(&removeSync, "sync", "s", false, "Sync the manifest after adding")
+	removeCmd.Flags().BoolVarP(&removeSync, "sync", "s", false, "Sync the manifest after removing")
 }
 
 func remove(input string) error {
@@ -62,15 +62,21 @@ func remove(input string) error {
 	found := false
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		// Format name string
-		linePkgName := strings.TrimSpace(manifest.ParseInput(scanner.Text()).Name)
+		line := scanner.Text()
+		trimmed := strings.TrimSpace(line)
 
-		// Check if it's the package, and make sure it's not empty or a comment
-		if linePkgName == pkg.Name && linePkgName != "" && !strings.HasPrefix(linePkgName, "#") {
-			found = true
-		} else {
-			lines = append(lines, scanner.Text())
+		// Skip blank lines and comments
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			lines = append(lines, line)
+			continue
 		}
+
+		if manifest.ParseInput(trimmed).Name == pkg.Name {
+			found = true
+			continue // skip this line
+		}
+
+		lines = append(lines, line)
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("could not read manifest: %w", err)
@@ -90,9 +96,17 @@ func remove(input string) error {
 	}
 	sb.WriteByte('\n')
 
-	err = os.WriteFile(manifestPath, []byte(sb.String()), 0o664)
+	err = os.WriteFile(manifestPath, []byte(sb.String()), 0o644)
 	if err != nil {
 		return fmt.Errorf("could not write manifest: %w", err)
+	}
+
+	fmt.Printf("Removed '%s' from manifest.\n", pkg.Name)
+
+	if removeSync {
+		if err := Sync(); err != nil {
+			return err
+		}
 	}
 
 	return nil
