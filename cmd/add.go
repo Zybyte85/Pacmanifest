@@ -2,7 +2,9 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -49,7 +51,11 @@ func add(input string) error {
 
 	pkgs, err := manifest.ParseManifest(filepath.Join(configPath, "manifest.pkgs"))
 	if err != nil {
-		return err
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		// Manifest doesn't exist yet
+		pkgs = []manifest.Package{}
 	}
 
 	if i := slices.IndexFunc(pkgs, func(p manifest.Package) bool {
