@@ -124,7 +124,8 @@ func Sync() error {
 	}
 
 	// Only record the new state once everything succeeded
-	if err := manifest.SaveManifestVersion(addedPkgs); err != nil {
+	syncPath := filepath.Join(configPath, "last_sync.pkgs")
+	if err := manifest.SaveManifestVersion(addedPkgs, syncPath); err != nil {
 		fmt.Printf("Warning: could not save manifest: %v\n", err)
 	}
 	return nil
@@ -155,7 +156,7 @@ func confirmPromptDiff(addedPkgs []manifest.Package, removedPkgs []string, noCon
 
 	confirm := strings.TrimSpace(strings.ToLower(line))
 
-	// Empty line defaults to "y"; EOF (no input at all, e.g. closed stdin) aborts.
+	// Empty line defaults to "y"
 	if confirm == "" {
 		return err == nil, nil
 	}

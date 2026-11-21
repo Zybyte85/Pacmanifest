@@ -64,7 +64,9 @@ func add(input string) error {
 		return fmt.Errorf("package %q is already in the manifest (as %q)", pkg.Name, pkgs[i])
 	}
 
-	err = manifest.AddPackage(pkg)
+	manifestPath := filepath.Join(configPath, "manifest.pkgs")
+
+	err = manifest.AddPackage(pkg, manifestPath)
 	if err != nil {
 		return fmt.Errorf("could not add '%s' to manifest: %v", pkg.Name, err)
 	}

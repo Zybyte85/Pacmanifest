@@ -6,8 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/Zybyte85/mypm/internal/config"
 )
 
 type Package struct {
@@ -28,15 +26,11 @@ func (p Package) String() string {
 	return pkgLine
 }
 
-func AddPackage(pkg Package) error {
-	configPath, err := config.GetConfigPath()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(configPath, 0o755); err != nil {
+func AddPackage(pkg Package, manifestPath string) error {
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
 		return fmt.Errorf("could not create config directory: %w", err)
 	}
-	f, err := os.OpenFile(filepath.Join(configPath, "manifest.pkgs"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(manifestPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return fmt.Errorf("could not open manifest: %w", err)
 	}
@@ -91,7 +85,7 @@ func ParseManifest(manifestPath string) ([]Package, error) {
 	return pkgs, nil
 }
 
-func SaveManifestVersion(pkgs []Package) error {
+func SaveManifestVersion(pkgs []Package, syncPath string) error {
 	var sb strings.Builder
 
 	for _, pkg := range pkgs {
@@ -99,12 +93,7 @@ func SaveManifestVersion(pkgs []Package) error {
 		sb.WriteByte('\n')
 	}
 
-	configPath, err := config.GetConfigPath()
-	if err != nil {
-		return err
-	}
-
-	err = os.WriteFile(filepath.Join(configPath, "last_sync.pkgs"), []byte(sb.String()), 0644)
+	err := os.WriteFile(syncPath, []byte(sb.String()), 0644)
 	if err != nil {
 		return fmt.Errorf("could not write sync file: %w", err)
 	}

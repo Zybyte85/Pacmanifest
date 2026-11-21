@@ -23,7 +23,12 @@ var removeCmd = &cobra.Command{
 	Short: "Removes the specified package from the manifest",
 
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return remove(args[0])
+		configPath, err := config.GetConfigPath()
+		if err != nil {
+			return err
+		}
+		manifestPath := filepath.Join(configPath, "manifest.pkgs")
+		return remove(args[0], manifestPath)
 	},
 }
 
@@ -42,17 +47,10 @@ func init() {
 	removeCmd.Flags().BoolVarP(&removeSync, "sync", "s", false, "Sync the manifest after removing")
 }
 
-func remove(input string) error {
+func remove(input string, manifestPath string) error {
 	pkg := manifest.ParseInput(input)
 
-	configPath, err := config.GetConfigPath()
-	if err != nil {
-		return err
-	}
-
-	manifestPath := filepath.Join(configPath, "manifest.pkgs")
-
-	f, err := os.Open(filepath.Join(configPath, "manifest.pkgs"))
+	f, err := os.Open(manifestPath)
 	if err != nil {
 		return fmt.Errorf("could not open file: %w", err)
 	}
