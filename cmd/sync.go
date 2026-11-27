@@ -156,7 +156,7 @@ func confirmPromptDiff(addedPkgs []manifest.Package, removedPkgs []string, noCon
 
 	confirm := strings.TrimSpace(strings.ToLower(line))
 
-	// Empty line defaults to "y"
+	// Empty line defaults to "y"; EOF (no input at all, e.g. closed stdin) aborts.
 	if confirm == "" {
 		return err == nil, nil
 	}
@@ -262,14 +262,8 @@ func archiveInstall(pkgs []manifest.Package) error {
 		architectureStr = "x86_64" // Fallback to x86_64
 	}
 
-	configPath, err := config.GetConfigPath()
-	if err != nil {
-		return err
-	}
-
-	var filePaths []string
+	var downloadUrls []string
 	var failedPkgs []string
-	cachePath := filepath.Join(configPath, "cache")
 
 	for _, pkg := range pkgs {
 		// Fetch archive list to find package release number
@@ -307,39 +301,19 @@ func archiveInstall(pkgs []manifest.Package) error {
 			continue
 		}
 
-		// pkgrel := matches[1]
-		exactFileName := matches[0]
+		fileName := matches[0]
 
-		filePath := filepath.Join(cachePath, exactFileName)
-		filePaths = append(filePaths, filePath)
-
-		downloadUrl := fmt.Sprintf("%s/%s", baseUrl, exactFileName)
-
-		err = os.MkdirAll(cachePath, 0o755)
-		if err != nil {
-			return fmt.Errorf("error creating cache directory: %w", err)
-		}
-
-		if err := downloadFile(downloadUrl, filePath); err != nil {
-			return err
-		}
+		downloadUrl := fmt.Sprintf("%s/%s", baseUrl, fileName)
+		downloadUrls = append(downloadUrls, downloadUrl)
 	}
 
-	if err := runInstallCommand(filePaths, "pacman", []string{"-U", "--noconfirm", "--needed"}, true); err != nil {
-		return err
-	}
-
-	for _, filePath := range filePaths {
-		err := os.Remove(filePath)
-		if err != nil {
-			return fmt.Errorf("could not cleanup archive: %w", err)
-		}
-	}
-
-	// Report packages that couldn't be found so the sync is marked as
-	// failed and retried, instead of silently recording them as done.
+	// Report packages that couldn't be found before installing anything
 	if len(failedPkgs) > 0 {
 		return fmt.Errorf("could not find archive files for: %s", strings.Join(failedPkgs, ", "))
+	}
+
+	if err := runInstallCommand(downloadUrls, "pacman", []string{"-U", "--noconfirm", "--needed"}, true); err != nil {
+		return err
 	}
 
 	return nil
@@ -364,31 +338,6 @@ func findRemovedPkgs(currentPkgs, lastSyncPkgs []manifest.Package) []string {
 	}
 
 	return removedPkgs
-}
-
-func downloadFile(url, dest string) error {
-	out, err := os.Create(dest)
-	if err != nil {
-		return fmt.Errorf("error creating file: %w", err)
-	}
-	defer out.Close()
-
-	resp, err := http.Get(url)
-	if err != nil {
-		return fmt.Errorf("error downloading file: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to download file (Status: %d)", resp.StatusCode)
-	}
-
-	_, err = io.Copy(out, resp.Body)
-	if err != nil {
-		return fmt.Errorf("error saving file: %w", err)
-	}
-
-	return nil
 }
 
 func syncRepos() error {
